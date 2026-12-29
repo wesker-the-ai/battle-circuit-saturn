@@ -58,9 +58,11 @@ web server and open `index.html`.
 
 ### Known issues
 
-- The game was tested on a real console with one player. Two players are expected to work as well; with four
-  players (multitap) the busiest scenes slow down.
-- This version has only been checked with Sega's 4 MB cartridge and on emulators (Ymir, Mednafen/Beetle Saturn).
+ The game was tested on a real console with one player only. Two players are expected to work as well, but have
+  not been tried on a console yet.
+- **Four players (PLAYERS: 4, with a multitap) is experimental.** It has only been run on emulators, never on a
+  real console or with a real multitap. The busiest scenes slow down with four players, and there may be other
+  problems we have not seen. If you try it, reports are welcome, good or bad.
 
 Please report problems in [Issues](../../issues).
 
