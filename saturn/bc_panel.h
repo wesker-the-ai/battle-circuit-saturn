@@ -1,0 +1,115 @@
+/* Una pantalla de letras escrita directamente en los chips (fase 4): la carga del principio, el aviso de que falta el
+ * cartucho y el de que el programa se ha parado.
+ *
+ * En una consola no hay quien vuelque la memoria: de un fallo se sabe lo que se lea en la pantalla. Por eso no cuenta con
+ * nada de lo que haya en marcha: ni con libyaul (los registros se escriben a mano), ni con las interrupciones, ni con el
+ * cartucho (esto y sus letras van en la RAM alta), ni con la escena que hubiera. Es un solo fondo, NBG0, como mapa de puntos
+ * de 512x256 y 16 colores en el primer cuarto de la memoria de VDP2; todo lo demás, apagado. Mientras nadie pida a libyaul
+ * que pase sus registros (vdp2_sync) se queda; cuando se le piden, los pone todos y esta pantalla desaparece sola.
+ *
+ * Las letras son de aquí: 5x7 puntos a doble tamaño, en casillas de 12x16: 29 columnas por 14 filas. Un punto de letra es
+ * un byte (dos puntos de pantalla), y se escribe de 16 en 16 bits.
+ *
+ * Lo incluye saturn/bc_main.c. */
+#define PANEL_REG ((volatile u16 *)0x25f80000u)
+#define PANEL_DOTS ((volatile u16 *)0x25e00000u)
+#define PANEL_COLOUR ((volatile u16 *)0x25f00000u)
+#define PANEL_LINE 128u                             /* palabras de 16 bits (cuatro puntos) de una línea a la siguiente */
+#define PANEL_COLS 29u
+enum{PANEL_GROUND,PANEL_WHITE,PANEL_YELLOW,PANEL_GREY,PANEL_COLOURS};
+static const char panel_chars[]="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.,:/()+?!";
+static const u8 panel_font[][7]={
+    {0x0e,0x11,0x11,0x1f,0x11,0x11,0x11},{0x1e,0x11,0x11,0x1e,0x11,0x11,0x1e},{0x0e,0x11,0x10,0x10,0x10,0x11,0x0e},
+    {0x1e,0x11,0x11,0x11,0x11,0x11,0x1e},{0x1f,0x10,0x10,0x1e,0x10,0x10,0x1f},{0x1f,0x10,0x10,0x1e,0x10,0x10,0x10},
+    {0x0e,0x11,0x10,0x17,0x11,0x11,0x0f},{0x11,0x11,0x11,0x1f,0x11,0x11,0x11},{0x0e,0x04,0x04,0x04,0x04,0x04,0x0e},
+    {0x07,0x02,0x02,0x02,0x02,0x12,0x0c},{0x11,0x12,0x14,0x18,0x14,0x12,0x11},{0x10,0x10,0x10,0x10,0x10,0x10,0x1f},
+    {0x11,0x1b,0x15,0x15,0x11,0x11,0x11},{0x11,0x19,0x15,0x13,0x11,0x11,0x11},{0x0e,0x11,0x11,0x11,0x11,0x11,0x0e},
+    {0x1e,0x11,0x11,0x1e,0x10,0x10,0x10},{0x0e,0x11,0x11,0x11,0x15,0x12,0x0d},{0x1e,0x11,0x11,0x1e,0x14,0x12,0x11},
+    {0x0f,0x10,0x10,0x0e,0x01,0x01,0x1e},{0x1f,0x04,0x04,0x04,0x04,0x04,0x04},{0x11,0x11,0x11,0x11,0x11,0x11,0x0e},
+    {0x11,0x11,0x11,0x11,0x11,0x0a,0x04},{0x11,0x11,0x11,0x15,0x15,0x1b,0x11},{0x11,0x11,0x0a,0x04,0x0a,0x11,0x11},
+    {0x11,0x11,0x0a,0x04,0x04,0x04,0x04},{0x1f,0x01,0x02,0x04,0x08,0x10,0x1f},
+    {0x0e,0x11,0x13,0x15,0x19,0x11,0x0e},{0x04,0x0c,0x04,0x04,0x04,0x04,0x0e},{0x0e,0x11,0x01,0x06,0x08,0x10,0x1f},
+    {0x1e,0x01,0x01,0x0e,0x01,0x01,0x1e},{0x02,0x06,0x0a,0x12,0x1f,0x02,0x02},{0x1f,0x10,0x1e,0x01,0x01,0x11,0x0e},
+    {0x06,0x08,0x10,0x1e,0x11,0x11,0x0e},{0x1f,0x01,0x02,0x04,0x08,0x08,0x08},{0x0e,0x11,0x11,0x0e,0x11,0x11,0x0e},
+    {0x0e,0x11,0x11,0x0f,0x01,0x02,0x0c},
+    {0x00,0x00,0x00,0x1f,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x0c,0x0c},{0x00,0x00,0x00,0x00,0x0c,0x04,0x08},
+    {0x00,0x0c,0x0c,0x00,0x0c,0x0c,0x00},{0x01,0x01,0x02,0x04,0x08,0x10,0x10},{0x02,0x04,0x08,0x08,0x08,0x04,0x02},
+    {0x08,0x04,0x02,0x02,0x02,0x04,0x08},{0x00,0x04,0x04,0x1f,0x04,0x04,0x00},{0x0e,0x11,0x01,0x02,0x04,0x00,0x04},
+    {0x04,0x04,0x04,0x04,0x04,0x00,0x04}};
+typedef char panel_letters[sizeof panel_font/7u==sizeof panel_chars-1u?1:-1];
+
+/* La pantalla vacía, apagada: hay que pintarla y encenderla (panel_show). */
+static void panel_open(u32 ground)
+{
+    /* VDP2: memoria partida en cuatro bancos y color en modo 1 (RAMCTL); los accesos son del procesador menos el que necesita
+     * NBG0 en el primer banco (en los dos de la misma mitad tienen que coincidir los del procesador, con uno libre delante:
+     * cps2saturn/tools/vdp2_cycle_check.py); NBG0 solo, sin color transparente, como mapa de puntos, a su tamaño y por
+     * delante; y el color del fondo de la pantalla, donde lo pone colour(). Los demás registros, a cero. */
+    static const u16 set[][2] __attribute__((aligned(4)))={{0x0e,0x1300},{0x10,0x4fee},{0x12,0xeeee},{0x14,0xffee},{0x16,0xeeee},{0x18,0xeeee},{0x1a,0xeeee},
+        {0x1c,0xeeee},{0x1e,0xeeee},{0x20,0x0101},{0x28,0x0002},{0x78,1},{0x7c,1},{0xac,3},{0xae,0xffff},{0xf8,7}};
+    volatile u16 *r=PANEL_REG;u32 i;
+    r[0]=0x0001u;                                   /* 352 puntos por línea, 224 líneas; apagado */
+    for(i=0x0eu/2u;i<0x120u/2u;i++)r[i]=0;
+    for(i=0;i<sizeof set/sizeof set[0];i++)r[set[i][0]/2u]=set[i][1];
+    for(i=0;i<0x8000u;i++)PANEL_DOTS[i]=0;
+    PANEL_COLOUR[PANEL_GROUND]=(u16)ground;PANEL_COLOUR[PANEL_WHITE]=0x7fffu;
+    PANEL_COLOUR[PANEL_YELLOW]=0x03ffu;PANEL_COLOUR[PANEL_GREY]=0x3defu;
+}
+static void panel_show(void){PANEL_REG[0]=0x8001u;}
+/* Un rectángulo: x y ancho en grupos de cuatro puntos; y y alto en líneas. */
+static void panel_box(u32 x,u32 y,u32 w,u32 h,u32 ink)
+{
+    u32 i,k;
+    for(i=0;i<h;i++)for(k=0;k<w;k++)PANEL_DOTS[(y+i)*PANEL_LINE+x+k]=(u16)(ink*0x1111u);
+}
+/* Un texto a partir de la línea y. Las minúsculas salen como mayúsculas; lo que no tenga letra, en blanco. */
+static void panel_text_at(u32 col,u32 y,const char *text,u32 ink)
+{
+    for(;*text&&col<PANEL_COLS;text++,col++){
+        volatile u16 *to=PANEL_DOTS+y*PANEL_LINE+1u+3u*col;
+        u32 c=(u8)*text,g,line,k;
+        if(c>='a'&&c<='z')c-=0x20u;
+        for(g=0;panel_chars[g]&&(u8)panel_chars[g]!=c;g++){}
+        if(!panel_chars[g])continue;
+        for(line=0;line<14u;line++,to+=PANEL_LINE){
+            const u32 dots=(u32)panel_font[g][line>>1]<<1;          /* seis: los cinco de la letra y el de separación */
+            for(k=0;k<3u;k++)to[k]=(u16)(((dots&(0x20u>>(2u*k)))?ink*0x1100u:0u)|((dots&(0x10u>>(2u*k)))?ink*0x11u:0u));
+        }
+    }
+}
+static void panel_text(u32 col,u32 row,const char *text,u32 ink){panel_text_at(col,row*16u+1u,text,ink);}
+/* Un nombre y su valor en hexadecimal. Devuelve la columna donde sigue la fila. */
+static u32 panel_value(u32 col,u32 row,const char *name,u32 value,u32 digits)
+{
+    char out[9];u32 n=0,k;
+    while(name[n])n++;
+    panel_text(col,row,name,PANEL_GREY);
+    for(k=0;k<digits;k++){const u32 d=(value>>(4u*(digits-1u-k)))&15u;out[k]=(char)(d<10u?'0'+d:'A'+d-10u);}
+    out[digits]=0;
+    panel_text(col+n+1u,row,out,PANEL_WHITE);
+    return col+n+digits+2u;
+}
+/* Un mensaje en dos filas como mucho, partido por los espacios. */
+static void panel_message(u32 row,const char *text)
+{
+    enum{WIDE=PANEL_COLS-2};
+    char out[WIDE+1];u32 lines;
+    for(lines=0;lines<2u&&*text;lines++,row++){
+        u32 n=0,cut=0,i;
+        while(text[n]&&n<=WIDE){if(text[n]==' ')cut=n;n++;}
+        if(!text[n]&&n<=WIDE)cut=n;                 /* cabe entero lo que queda */
+        if(!cut)cut=WIDE;
+        for(i=0;i<cut;i++)out[i]=text[i];
+        out[cut]=0;
+        panel_text(1,row,out,PANEL_WHITE);
+        text+=cut;while(*text==' ')text++;
+    }
+}
+/* Todo lo que pinta y suena, parado, para que lo que venga después sea lo único que se vea. Con las interrupciones cerradas. */
+static void panel_take(void)
+{
+    volatile u32 *const scu=(volatile u32 *)0x25fe0000u;u32 i;
+    for(i=0;i<200000u&&(scu[31]&0x3330u);i++){}     /* una transferencia de memoria a medias */
+    *(volatile u16 *)0x25d00004u=0;                 /* VDP1: no dibuja más */
+    *(volatile u16 *)0x25b00400u=0x0200u;           /* SCSP: volumen general a cero, música del CD incluida */
+}

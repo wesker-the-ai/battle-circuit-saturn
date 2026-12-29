@@ -1,0 +1,4 @@
+# Datos que no caen en múltiplo de 4 y no hace falta: repasados a mano (cps2saturn/tools/align_gate.py --allow).
+cd_play tabla de u16: solo se lee y se escribe de 16 en 16 bits (sound_cd, cd_poll)
+cd_want tabla de u16: solo se lee y se escribe de 16 en 16 bits (sound_cd, cd_poll)
+pads_raw bytes del SMPC: se leen y se escriben de uno en uno (bc_pads.h)

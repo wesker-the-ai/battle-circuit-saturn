@@ -1,0 +1,9 @@
+# Los sitios donde el programa lee como 16 o 32 bits lo que apunta un puntero de bytes: repasados a mano
+# (cps2saturn/tools/align_gate.py --src runtime --src saturn --sites). Si una línea cambia, hay que volver a repasarla.
+bc_interp.h 124b9b1072 instrucciones del 68000: su contador de programa siempre es par (la placa se pararía si no)
+bc_screen.h 4246115ec6 la cabecera de un paquete ya desmontada: es una estructura de u32 (bcs_head_words comprueba su tamaño)
+bc_screen.h bd6c914e9f el primer tramo del almacén empieza en múltiplo de 32 (video_init)
+bc_short.h 26f3dd122e la mitad baja de un registro del 68000 (u32); versión del PC
+bc_short.h c18029c95f la mitad baja de un registro del 68000 (u32)
+bc_short.h b745cbf989 accesos de 16 bits del juego: el 68000 solo admite direcciones pares
+bc_short.h 8b11ce9492 solo con direcciones fijas que son múltiplo de 4 (CMR32 y CMW32 lo miran al compilar) y RAMB alineada

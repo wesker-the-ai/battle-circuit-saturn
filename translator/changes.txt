@@ -1,0 +1,61 @@
+# Cambios del programa en la versión de Saturn. Es la única lista: tools/program_changes.py la aplica sobre el volcado
+# de la base y deja el programa cambiado en work/dumps/batcir-cambios; de ahí salen la traducción "host" (la que usan
+# el PC y la consola) y la imagen del disco. El mapa, las traducciones de la batería y MAME siguen con el original.
+#
+# Cada línea: dirección, la instrucción de la placa y la que va en su lugar (hexadecimal, vista de código). Son
+# siempre una instrucción por otra del mismo largo que deja las mismas banderas: el comprobador contra MAME cuenta
+# instrucciones.
+#
+# POR QUÉ. El juego pregunta "¿es la versión japonesa?" mirando el byte de región (FF58C4) para tres cosas distintas:
+# qué textos y letreros pone, qué voces usan los personajes y qué avisos y condiciones son de cada país. En Saturn son
+# tres ajustes del menú, LANGUAGE, VOICES y REGION, como en The Punisher:
+#   textos   FF58C4 -> FF58B6, el byte de idioma, que es el que miran los diálogos: 0 japonés, 1 inglés, 3 español,
+#            5 portugués. En la versión japonesa vale lo mismo que la región (0) y en las otras ninguno de los dos es 0:
+#            con las regiones de fábrica todo sale igual que en la placa.
+#   voces    FF58C4 -> $C8.W, un byte del ROM que el programa no mira. Vale lo mismo que el de región ($C0) mientras no
+#            se diga otra cosa: 0 las voces japonesas, otra cosa las de exportación.
+#   lo demás se queda como está: los avisos del arranque, el copyright, la dificultad y lo que cambia en Asia.
+
+# --- textos, letreros y dibujos con letras ---
+# el nombre del tercer personaje: en el marcador, en la pantalla de elegir y en su ficha
+0f050 0c2d0000d8c4 0c2d0000d8b6
+88052 0c2d0000d8c4 0c2d0000d8b6
+95e8e 0c2d0000d8c4 0c2d0000d8b6
+a744a 0c2d0000d8c4 0c2d0000d8b6
+# la demostración: el rótulo de la historia (fondo, sitio y largo de las líneas) y la etiqueta del disco
+1a2ac 0c2d0000d8c4 0c2d0000d8b6
+22616 0c2d0000d8c4 0c2d0000d8b6
+22908 0c2d0000d8c4 0c2d0000d8b6
+2296c 0c2d0000d8c4 0c2d0000d8b6
+94ba4 0c2d0000d8c4 0c2d0000d8b6
+# el título: con la línea en katakana o sin ella
+97aaa 0c2d0000d8c4 0c2d0000d8b6
+97b38 0c2d0000d8c4 0c2d0000d8b6
+# las presentaciones de los jefes y los letreros de las fases
+93728 0c2d0000d8c4 0c2d0000d8b6
+93a54 0c2d0000d8c4 0c2d0000d8b6
+93e50 0c2d0000d8c4 0c2d0000d8b6
+970ac 0c2d0000d8c4 0c2d0000d8b6
+9948a 0c2d0000d8c4 0c2d0000d8b6
+99504 0c2d0000d8c4 0c2d0000d8b6
+98860 0c2d0000d8c4 0c2d0000d8b6
+a3318 0c2d0000d8c4 0c2d0000d8b6
+# las escenas habladas: cuál toca y por dónde sigue
+b82f0 0c2d0000d8c4 0c2d0000d8b6
+be642 0c2d0000d8c4 0c2d0000d8b6
+be774 0c2d0000d8c4 0c2d0000d8b6
+be7b2 0c2d0000d8c4 0c2d0000d8b6
+
+# --- voces ---
+# los personajes al pegar, al coger y al decir su nombre
+12244 0c2d0000d8c4 0c38000000c8
+12382 0c2d0000d8c4 0c38000000c8
+123f0 0c2d0000d8c4 0c38000000c8
+125fa 0c2d0000d8c4 0c38000000c8
+12662 0c2d0000d8c4 0c38000000c8
+# las que tienen una grabación para cada versión
+12c1a 4a2dd8c4 4a3800c8
+13452 4a2dd8c4 4a3800c8
+13466 4a2dd8c4 4a3800c8
+4df8e 0c2d0000d8c4 0c38000000c8
+61da2 4a2dd8c4 4a3800c8

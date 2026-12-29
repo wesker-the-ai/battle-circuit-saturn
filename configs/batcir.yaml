@@ -1,0 +1,120 @@
+# Battle Circuit (Europe 970319), set de MAME "batcir". Configuración privada de este port para el kit cps2saturn.
+# Solo direcciones y tamaños: ningún byte del ROM, ninguna tabla ni dato del juego.
+#
+# De dónde sale cada valor:
+#   [ROM]    leído del propio ROM (tabla de vectores, que no está cifrada)
+#   [MAME]   de la definición del set en MAME 0.289, o visto con MAME 0.289 en marcha
+#   [PLACA]  valor común de la placa CPS-2, igual que en el ejemplo del kit (configs/avspu.example.yaml)
+#   [FALTA]  sin verificar: hay que confirmarlo antes de fiarse
+
+game:
+  # Base del port: la versión europea (decisión del usuario, 22/12/2026).
+  set: batcir
+  description: "Battle Circuit (Europe 970319)"
+  board: cps2
+  mame_version: "0.289"
+  players: 4                       # [MAME] entradas cps2_4p2b: 4 jugadores, 2 botones
+  # Versiones regionales como complemento opcional, igual que en The Punisher: el port tiene que funcionar solo con
+  # la europea, y las demás solo añaden opciones si quien monta el disco las aporta. El kit no lee esta lista.
+  complements: [batcira, batcirj]  # [MAME] Asia 970319, Japan 970319
+
+paths:
+  # Rutas relativas a la raíz del proyecto: todas las órdenes se lanzan desde esa carpeta. Así el proyecto se puede
+  # cambiar de disco o de carpeta sin tocar nada.
+  mame_exe: 'deps\mame0289\mame.exe'
+  # Set fusionado completo (batcir.zip, con las cuatro versiones) y qsound_hle.zip. Auditoría de MAME 0.289: correcta.
+  rompath: roms
+  work: work
+  nvram_baseline: "${CPS2SAT_NVRAM_BASELINE}"
+
+cpu:
+  # Entrada de la interrupción de nivel 2 (la de vídeo). El vector 0x68 del ROM apunta a 0xbe8.
+  # El mismo método da 0xe0e en avsp, que es el valor del ejemplo del kit.
+  irq_tap: [0xbe8, 0xbe9]          # [ROM]
+  irq_vector_pc: 0x68              # [PLACA]
+  program_size: 0x380000           # [MAME] 7 ROMs de 0x80000
+
+ram:
+  work_base: 0xff0000              # [PLACA]
+  work_size: 0x10000               # [PLACA]
+  object_base: 0x708000            # [PLACA]
+  object_size: 0x2000              # [PLACA]
+  # Rangos de E/S cuyas lecturas registra el golden (entradas, EEPROM, estado del sonido).
+  io_ranges:                       # [PLACA]
+    - [0x800000, 0x80ffff]
+    - [0x618000, 0x619fff]
+
+inputs:
+  # Orden de bits de la palabra de ruta. Cada entrada: [puerto de MAME, nombre del campo].
+  # Puertos y nombres comprobados con tools/mame/list_inputs.lua sobre batcir en MAME 0.289 [MAME].
+  # Quedan fuera de la ruta: Service 1 (:IN2) y el volumen digital (:DIGITALVOL).
+  route_bits:
+    - [":IN2", "Coin 1"]
+    - [":IN2", "1 Player Start"]
+    - [":IN0", "P1 Left"]
+    - [":IN0", "P1 Right"]
+    - [":IN0", "P1 Button 1"]
+    - [":IN0", "P1 Button 2"]
+    - [":IN0", "P1 Up"]
+    - [":IN0", "P1 Down"]
+    - [":IN2", "Coin 2"]
+    - [":IN2", "2 Players Start"]
+    - [":IN0", "P2 Left"]
+    - [":IN0", "P2 Right"]
+    - [":IN0", "P2 Button 1"]
+    - [":IN0", "P2 Button 2"]
+    - [":IN0", "P2 Up"]
+    - [":IN0", "P2 Down"]
+    - [":IN2", "Coin 3"]
+    - [":IN2", "3 Players Start"]
+    - [":IN1", "P3 Left"]
+    - [":IN1", "P3 Right"]
+    - [":IN1", "P3 Button 1"]
+    - [":IN1", "P3 Button 2"]
+    - [":IN1", "P3 Up"]
+    - [":IN1", "P3 Down"]
+    - [":IN2", "Coin 4"]
+    - [":IN2", "4 Players Start"]
+    - [":IN1", "P4 Left"]
+    - [":IN1", "P4 Right"]
+    - [":IN1", "P4 Button 1"]
+    - [":IN1", "P4 Button 2"]
+    - [":IN1", "P4 Up"]
+    - [":IN1", "P4 Down"]
+    # Bit 32: el interruptor de test de la placa, para entrar en el menú de configuración (idioma, dificultad).
+    - [":IN2", "Service Mode"]
+
+graphics:
+  # Desplazamientos dentro de la región gráfica combinada, como la lee tools/cps_tiles.py.
+  sprite_base: 0x000000            # [PLACA]
+  scroll_base: 0x800000            # [PLACA]
+  objects:
+    entries: 0x400                 # [PLACA]
+    # Sesgo x/y de los objetos de CPS-2 y ventana visible, en píxeles de CPS-2.
+    x_bias: 64                     # [PLACA]
+    y_bias: 16                     # [PLACA]
+    relative_flag: 0x80            # [PLACA]
+    relative_dx: 0x40              # [PLACA]
+    relative_dy: 0x10              # [PLACA]
+    # Recorte de 384 a 352 píxeles de ancho: es una decisión del port, aquí copiada del ejemplo [FALTA].
+    view_x: 80
+    view_y: 16
+    view_w: 352
+    view_h: 224
+
+state:
+  # Bytes de la RAM de trabajo que el port lee o fija. Encontrados con grabaciones de MAME 0.289 (fase 1) [MAME].
+  # Mismos nombres que el ejemplo del kit donde hay equivalente; el kit no los lee, son para las herramientas propias.
+  stage_word: 0xff5934             # byte: nivel en curso, 0 = nivel 1 ... 6 = nivel 7. Visto en dos partidas completas.
+  round_byte: 0xff5d2e             # byte: zona dentro del nivel; 0 al empezar cada nivel y sube de uno en uno.
+  pause_flag: 0xff5953             # byte: 255 con el juego parado (cambio de escenario, escena, destello de potenciador).
+  credit_byte: 0xff5863            # byte: créditos; +1 por moneda, -1 al pulsar inicio. Visto en una prueba.
+  p1_health: 0xff82ea              # palabra: vida del jugador 1 (72 al empezar con Cyber Blue); negativa al morir.
+  p1_health_shown: 0xff82ec        # palabra: la misma vida una interrupción después (la que pinta el marcador).
+  four_players: 0xff58db           # byte: 1 con la recreativa ajustada a cuatro jugadores (CHUTE TYPE); 0 con dos.
+  inputs: 0xff5874                 # monedas; +4 inicios; +6, +8, +10, +12 mandos 1 a 4 (cada uno con su copia anterior en +1).
+  # Sin localizar: vida de los jugadores 2 a 4, dificultad en RAM, opción de continuar, rango.
+
+# Pendiente de añadir:
+#   rounds:  lista de niveles y zonas con archivo propio (fase 5; las zonas salen de state.round_byte)
+#   disc, saturn, capture: al llegar a esas fases

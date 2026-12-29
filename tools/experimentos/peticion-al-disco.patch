@@ -1,0 +1,383 @@
+Experimento de la fase 4, retirado: pedir al disco, mientras se juega, las casillas de objeto que no están en
+el paquete de la escena (SPRITES.BIN con las 131.072 casillas en formato de Saturn, en grupos de 128; el segundo
+SH-2 apunta las que faltan, el principal pide el grupo y lo mete en el almacén 24 interrupciones después).
+
+Es un parche sobre la versión con el almacén sin comprimir (runtime/bc_screen.h, tools/host/bc_vcheck.c,
+tools/gfx_packs.py de antes de comprimirlo): no se aplica tal cual al código de hoy. Solo tiene la parte del PC;
+la de la consola no se llegó a escribir.
+
+Por qué se retiró (HOST, partida f3-2p-s12; faltas = apariciones de casillas de objeto que no se pintan):
+  paquetes hechos con las diez grabaciones, 8.000 interrupciones:  sin pedir 35.167   pidiendo 38.680
+  paquetes hechos sin esa partida, 20.000 interrupciones:          sin pedir 121.910  pidiendo 107.585
+  lo mismo si el disco contestara en 6 interrupciones: 74.546; en 1: 36.817
+El disco tarda más de lo que una casilla está en pantalla: cuando llega, la animación ya va por otra, y para
+meterla hay que sacar otra del almacén. Detalles en docs/fase4-capa-saturn.md.
+
+--- antes-de-comprimir/bc_screen.h	2026-12-22 22:20:03.896375400 +0100
++++ con-demanda/bc_screen.h	2026-12-22 22:13:32.504803100 +0100
+@@ -91,6 +91,18 @@
+ #define BCS_SPRITE_KEYS 7168u     /* casillas de objeto en la tabla, contando las que no pintan nada */
+ #define BCS_STORED 0x4000u        /* sitio de una casilla del almacén: BCS_STORED + su puesto */
+ #define BCS_EMPTY 0x7fffu         /* sitio de una casilla de objeto que no pinta nada: ni se manda ni falta */
++#define BCS_GONE 0x7ffeu          /* sitio de una casilla que ha salido del almacén: falta hasta que vuelva del disco */
++/* Las casillas de objeto que no están en el paquete se piden al disco mientras se juega (SPRITES.BIN: todas las
++ * del juego, en orden de código, 128 bytes cada una) y entran en el almacén en lugar de las que menos se usan. */
++#define BCS_GROUP 128u            /* casillas que se leen de una vez: 8 sectores, 8 filas de la hoja de casillas */
++#define BCS_REQUESTS 16u          /* grupos pedidos que caben en cola */
++#define BCS_MISSES 64u            /* códigos que faltan, apuntados por lista */
++#ifndef BCS_CD_DELAY
++#define BCS_CD_DELAY 24u          /* interrupciones desde que se pide un grupo hasta que entra: ni antes ni después */
++#endif
++#ifndef BCS_PREFETCH
++#define BCS_PREFETCH 2            /* qué más entra de un grupo leído: 0 solo lo pedido, 1 lo de sus filas, 2 todo */
++#endif
+ #define BCS_PROGRAM 2048u         /* escrituras de VDP1 que caben apuntadas en una imagen */
+ #define BCS_QUEUE 4096u           /* nombres de patrón que pueden esperar al borrado vertical */
+ #define BCS_TABLE_ROOM 0x10000u   /* lo más que ocupan las tablas de un paquete, redondeado a sectores */
+@@ -137,6 +149,10 @@
+     u32 now,hand;                 /* número de lista, y por dónde va la busca de sitio */
+     u32 uploads;                  /* subidas apuntadas: las hace bcs_uploads_run, antes que las escrituras */
+     u32 upload[BCS_CACHE];        /* sitio de caché << 16 | casilla del almacén */
++    /* para pedir al disco lo que falta y saber qué se usa (bcs_demand_*, en el procesador principal) */
++    u8 used[BCS_STORE];           /* la casilla del almacén se ha usado desde la última pasada del reloj de desalojo */
++    u32 nmissed;                  /* códigos que han faltado en la última lista */
++    u32 missed[BCS_MISSES];
+     u16 was[2][BCS_LIST_TILES][5];/* lo escrito en cada sitio de cada lista: giro, prioridad y paleta, textura, x, y */
+     u32 list;                     /* lista enlazada: 0 la A, 1 la B */
+     u32 count;                    /* escrituras apuntadas: las hace bcs_program_run */
+@@ -225,7 +241,8 @@
+         a[16u*(BCS_LIST_TILES+1u)]=0x8000;
+         for(i=0;i<BCS_LIST_TILES;i++){u16 *was=w->was[k][i];was[0]=was[1]=was[2]=0xffffu;was[3]=was[4]=0x8000u;}
+     }
+-    for(i=0;i<BCS_STORE;i++)w->cache_of[i]=0xffffu;
++    for(i=0;i<BCS_STORE;i++){w->cache_of[i]=0xffffu;w->used[i]=0;}
++    w->nmissed=0;
+     for(i=0;i<BCS_CACHE;i++){w->owner[i]=0xffffu;w->stamp[i]=0;}
+     w->now=2;w->hand=0;w->uploads=0;                /* todos los sitios de caché, libres */
+     for(i=2;i<16;i++)s->vram1[i]=0;
+@@ -495,7 +512,7 @@
+ static BCS_PART u32 bcs_objects_put(BcsSprites *w,const BcsObjects *objects,bcs_word *vram1)
+ {
+     u32 xo=objects->xo,yo=objects->yo,xoffs=64u-xo,yoffs=16u-yo,e,put=0,cut=0,miss=0,count=0,direct=0,near=0;
+-    u32 build=w->list^1u,at=build?BCS_LIST_B:BCS_LIST_A,nkeys=w->nkeys,now=++w->now,uploads=0,full=0;
++    u32 build=w->list^1u,at=build?BCS_LIST_B:BCS_LIST_A,nkeys=w->nkeys,now=++w->now,uploads=0,full=0,nmissed=0;
+     const u32 *keys=w->keys;
+     for(e=objects->count;e--;){
+         u32 x=objects->entry[e][0]>>16,y=objects->entry[e][0]&0xffffu,colour=objects->entry[e][1]&0xffffu;
+@@ -516,10 +533,17 @@
+                 else t=(code&~0xfu)+((code+nxs)&0xfu)+0x10u*nys;
+                 slot=bcs_sprite_find(keys,nkeys,t&0x1ffffu,&near);
+                 if(slot==BCS_EMPTY)continue;
+-                if(slot==~0u){miss++;continue;}
++                if(slot==~0u||slot==BCS_GONE){                /* no está: se apunta para pedirla al disco */
++                    u32 q;
++                    miss++;t&=0x1ffffu;
++                    for(q=0;q<nmissed&&w->missed[q]!=t;q++);
++                    if(q==nmissed&&nmissed<BCS_MISSES)w->missed[nmissed++]=t;
++                    continue;
++                }
+                 if(put==BCS_LIST_TILES){cut++;continue;}
+                 if(slot>=BCS_STORED){                         /* del almacén: su sitio de caché, o uno que no se use */
+                     u32 n=slot-BCS_STORED,c=w->cache_of[n];
++                    w->used[n]=1;
+                     if(c==0xffffu){
+                         u32 tries=BCS_CACHE,hand=w->hand;
+                         while(tries&&(u16)(now-w->stamp[hand])<2u){hand=hand+1u==BCS_CACHE?0u:hand+1u;tries--;}
+@@ -548,6 +572,7 @@
+     w->at[count]=0;w->value[count]=0x10090000u|(at>>3);count++;
+     w->longs+=count+direct;w->direct+=direct;
+     w->uploads=uploads;w->uploaded+=uploads;w->cache_full+=full;
++    w->nmissed=nmissed;
+     w->count=count;w->list=build;
+     w->miss_spr+=miss;w->cut_tiles+=cut;w->sprites_listed+=put;
+     return put;
+@@ -571,6 +596,160 @@
+     for(i=0;i<count;i++){bcs_word *p=vram1+2u*at[i];BCS_LONG_STORE(p,value[i]);}
+ }
+ 
++/* ---- lo que falta, del disco ---- */
++/* Lo lleva el procesador principal, entre una lista de objetos y la siguiente (el segundo SH-2 parado y sus
++ * subidas hechas): recoge los códigos que han faltado, pide al disco el grupo de BCS_GROUP casillas en el que
++ * están y, BCS_CD_DELAY interrupciones después, mete en el almacén lo pedido (y, según BCS_PREFETCH, sus vecinas)
++ * en el sitio de casillas que no hacen falta: las del paquete que no se han usado desde que se cargó (son las de
++ * otros personajes u otras rutas) y, después, las traídas del disco que llevan más sin usarse. Una casilla del
++ * paquete que ya se ha usado no sale: el paquete lleva las más vistas y sacarlas cuesta más faltas de las que
++ * ahorra (medido). El plazo es fijo para que la consola y el PC hagan lo mismo en la misma interrupción: la
++ * consola espera si el disco no ha acabado y no lo usa antes aunque haya acabado.
++ * w es BcsSprites por donde lo ve quien llama; wd, por donde se ve lo que escribe el segundo SH-2 (en la consola,
++ * sin caché; en el PC, lo mismo que w). */
++typedef struct{
++    u32 code[BCS_STORE];          /* la casilla que hay en cada puesto del almacén (~0: ninguna) */
++    u8 kind[BCS_STORE];           /* 0: del paquete; 1: traída del disco; 2: acaba de entrar (no sale en esta tanda) */
++    u32 hand;                     /* por dónde va el reloj de desalojo */
++    u32 queued;                   /* grupos en cola; el primero es el que se está leyendo, si busy */
++    struct{u32 group;u32 want[BCS_GROUP/32u];}queue[BCS_REQUESTS];
++    u32 busy,due,tick;
++    u32 rest;                     /* no se pide nada hasta esta interrupción: no había sitio para lo último leído */
++    u32 requests;                 /* grupos pedidos */
++    u32 loads;                    /* grupos leídos y metidos */
++    u32 brought;                  /* casillas pedidas que han entrado en el almacén */
++    u32 brought_too;              /* casillas que han entrado de paso, sin haberlas pedido */
++    u32 blank;                    /* casillas pedidas que no pintan nada (quedan apuntadas como tales) */
++    u32 evicted;                  /* casillas que han salido del almacén para hacer sitio */
++    u32 dropped;                  /* peticiones que no han cabido en la cola (se repiten si siguen haciendo falta) */
++    u32 no_room;                  /* casillas leídas que no han entrado: ni sitio en el almacén ni en la tabla */
++}BcsDemand;
++/* Después de cargar un paquete: nada pedido, y qué casilla hay en cada puesto del almacén. */
++static void bcs_demand_pack(BcsDemand *d,const BcsSprites *w)
++{
++    u32 i;
++    for(i=0;i<BCS_STORE;i++){d->code[i]=0xffffffffu;d->kind[i]=0;}
++    for(i=0;i<w->nkeys;i++){
++        u32 slot=w->keys[i]&0x7fffu;
++        if(slot>=BCS_STORED&&slot<BCS_STORED+BCS_STORE)d->code[slot-BCS_STORED]=w->keys[i]>>15;
++    }
++    d->hand=0;d->queued=0;d->busy=0;d->due=0;d->rest=d->tick;
++}
++/* Los códigos que han faltado en la última lista, a la cola de grupos. De la cola salen los grupos que ya no
++ * hacen falta (menos el que se está leyendo): lo que se pide es lo que falta ahora, no lo que faltó hace un rato. */
++static BCS_PART void bcs_demand_collect(BcsDemand *d,const BcsSprites *wd)
++{
++    u32 q,n=wd->nmissed,k,kept,seen=0;
++    if(n>BCS_MISSES)n=BCS_MISSES;
++    for(q=0;q<n;q++){
++        u32 code=wd->missed[q],group=code/BCS_GROUP,bit=code%BCS_GROUP;
++        for(k=0;k<d->queued&&d->queue[k].group!=group;k++);
++        if(k==d->queued){
++            if(d->queued==BCS_REQUESTS){d->dropped++;continue;}
++            d->queue[k].group=group;
++            {u32 j;for(j=0;j<BCS_GROUP/32u;j++)d->queue[k].want[j]=0;}
++            d->queued++;d->requests++;
++        }
++        d->queue[k].want[bit>>5]|=1u<<(bit&31u);
++        seen|=1u<<k;
++    }
++    for(k=0,kept=0;k<d->queued;k++){
++        if(!(seen>>k&1u)&&!(k==0&&d->busy))continue;
++        if(kept!=k)d->queue[kept]=d->queue[k];
++        kept++;
++    }
++    d->queued=kept;
++}
++/* Una vez por interrupción, después de bcs_demand_collect. 1 si toca meter ya el grupo que se estaba leyendo
++ * (d->queue[0].group): quien llama pone los datos y llama a bcs_demand_insert. */
++static int bcs_demand_due(BcsDemand *d)
++{
++    d->tick++;
++    return d->busy&&(int)(d->tick-d->due)>=0;
++}
++/* Después: 1 si hay que empezar a leer del disco el grupo d->queue[0].group. */
++static int bcs_demand_next(BcsDemand *d)
++{
++    if(d->busy||!d->queued||(int)(d->tick-d->rest)<0)return 0;
++    d->busy=1;d->due=d->tick+BCS_CD_DELAY;
++    return 1;
++}
++/* El puesto de la tabla de casillas en el que está code, o ~0. */
++static u32 bcs_key_index(const u32 *keys,u32 n,u32 code)
++{
++    u32 lo=0,hi=n;
++    while(lo<hi){u32 mid=(lo+hi)>>1;if((keys[mid]>>15)<code)lo=mid+1u;else hi=mid;}
++    return lo<n&&(keys[lo]>>15)==code?lo:0xffffffffu;
++}
++/* Mete en el almacén (store: 128 bytes por puesto) las casillas del grupo leído (data: BCS_GROUP * 128 bytes, en
++ * orden de código) y las apunta en la tabla; la casilla que sale deja su entrada marcada como ida. */
++static BCS_PART void bcs_demand_insert(BcsDemand *d,BcsSprites *w,BcsSprites *wd,u8 *store,const u8 *data)
++{
++    const u32 group=d->queue[0].group,*want=d->queue[0].want,now=wd->now;
++    u32 fresh[BCS_GROUP],nfresh=0,i,k,rows=0,nbatch=0,stuck=0;
++    u16 batch[BCS_GROUP];
++    u32 *keys=w->keys,nkeys=w->nkeys;
++    for(i=0;i<BCS_GROUP;i++)if(want[i>>5]>>(i&31u)&1u)rows|=1u<<(i>>4);
++    if(nkeys+BCS_GROUP>BCS_SPRITE_KEYS){            /* sitio en la tabla: fuera las entradas de casillas idas */
++        for(i=0,k=0;i<nkeys;i++)if((keys[i]&0x7fffu)!=BCS_GONE)keys[k++]=keys[i];
++        nkeys=k;
++    }
++    for(i=0;i<BCS_GROUP;i++){
++        const u32 code=group*BCS_GROUP+i,wanted=want[i>>5]>>(i&31u)&1u;
++        const u8 *tile=data+i*128u;
++        u32 at=bcs_key_index(keys,nkeys,code),value,blank=1,j;
++        if(at!=0xffffffffu&&(keys[at]&0x7fffu)!=BCS_GONE)continue;       /* ya está */
++        if(!wanted&&(BCS_PREFETCH==0||(BCS_PREFETCH==1&&!(rows>>(i>>4)&1u))))continue;
++        for(j=0;j<128u;j+=4)if(BCV_LONG(tile+j)){blank=0;break;}
++        if(blank){
++            if(!wanted)continue;
++            value=BCS_EMPTY;d->blank++;
++        }else{
++            u32 n=0,tries=2u*BCS_STORE,found=0;
++            if(at==0xffffffffu&&nkeys+nfresh>=BCS_SPRITE_KEYS){d->no_room++;continue;}
++            if(stuck){d->no_room++;continue;}
++            while(tries--){
++                u32 c;
++                n=d->hand;d->hand=n+1u==BCS_STORE?0u:n+1u;
++                if(d->code[n]==0xffffffffu){found=1;break;}
++                if(d->kind[n]==2u)continue;         /* acaba de entrar */
++                if(d->kind[n]==0u){                 /* del paquete: sale solo si no se ha usado nunca */
++                    if(wd->used[n])continue;
++                }else if(wd->used[n]){wd->used[n]=0;continue;}       /* del disco: la que lleva una pasada sin usarse */
++                c=wd->cache_of[n];
++                if(c!=0xffffu&&(u16)(now-wd->stamp[c])<2u)continue;      /* está en la lista que se ve */
++                found=1;break;
++            }
++            if(!found){stuck=1;d->no_room++;continue;}
++            if(d->code[n]!=0xffffffffu){
++                u32 old=bcs_key_index(keys,nkeys,d->code[n]),c=wd->cache_of[n];
++                if(old!=0xffffffffu)keys[old]=(d->code[n]<<15)|BCS_GONE;
++                if(c!=0xffffu){wd->owner[c]=0xffffu;wd->cache_of[n]=0xffffu;}
++                d->evicted++;
++            }
++            {u8 *to=store+n*128u;for(j=0;j<128u;j++)to[j]=tile[j];}
++            d->code[n]=code;d->kind[n]=2;wd->used[n]=1;batch[nbatch++]=(u16)n;
++            value=BCS_STORED+n;
++            if(wanted)d->brought++;else d->brought_too++;
++        }
++        if(at!=0xffffffffu)keys[at]=(code<<15)|value;else fresh[nfresh++]=(code<<15)|value;
++    }
++    if(nfresh){                                     /* las entradas nuevas, a su sitio (van en orden de código) */
++        u32 from=nkeys,to=nkeys+nfresh;
++        k=nfresh;
++        while(k){
++            if(from&&keys[from-1u]>fresh[k-1u]){keys[--to]=keys[--from];}
++            else keys[--to]=fresh[--k];
++        }
++        nkeys+=nfresh;
++    }
++    w->nkeys=nkeys;
++    for(i=0;i<nbatch;i++)d->kind[batch[i]]=1;
++    if(stuck)d->rest=d->tick+256u;                  /* el almacén está lleno de cosas en uso: un rato sin pedir */
++    for(i=1;i<d->queued;i++)d->queue[i-1u]=d->queue[i];
++    d->queued--;d->busy=0;d->loads++;
++}
++
+ /* ---- color ---- */
+ /* El juego ha escrito la base de la paleta: la placa copia entonces las páginas encendidas (como bc_palette_copy,
+  * validada contra MAME). Aquí van a la copia de la memoria de color las cuatro primeras páginas; lo que cambia
+--- antes-de-comprimir/bc_vcheck.c	2026-12-22 22:20:03.896375400 +0100
++++ con-demanda/bc_vcheck.c	2026-12-22 22:13:32.508808800 +0100
+@@ -31,6 +31,10 @@
+ typedef unsigned char u8;
+ typedef unsigned short u16;
+ typedef unsigned int u32;
++/* Para probar políticas de la petición al disco sin recompilar: BC_PREFETCH y BC_CD_DELAY en el entorno. */
++static unsigned b_prefetch = 2, b_cd_delay = 24;
++#define BCS_PREFETCH b_prefetch
++#define BCS_CD_DELAY b_cd_delay
+ #include "bc_screen.h"
+ #include "bc_vcheck.h"
+ 
+@@ -69,6 +73,8 @@
+ static BcsObjects b_objects;
+ static BcsSprites sprites;
+ static u8 b_store[BCS_STORE * 128u];               /* las casillas de objeto del almacén del paquete cargado */
++static BcsDemand b_demand;                         /* lo que falta se pide al disco: aquí, a b_sprites */
++static u8 *b_sprites;                              /* SPRITES.BIN entero, o nada (entonces lo que falta, falta) */
+ static unsigned b_longs_max, b_uploads_max, b_uploads_over32, b_cache_busy_max, b_upload_frames;
+ static u16 vram2[0x40000], vram1[0x40000];
+ static void objects_out(void)                      /* lo que deja apuntado bcs_objects_put, a la memoria de VDP1 */
+@@ -129,6 +135,19 @@
+     }
+     return 0;
+ }
++/* Todas las casillas de objeto del juego (tools/gfx_packs.py), para traer las que no estén en el paquete. 0 si vale. */
++int vcheck_sprites(const char *path)
++{
++    FILE *f = fopen(path, "rb");
++    size_t size = (size_t)0x20000u * 128u;
++    if (getenv("BC_PREFETCH")) b_prefetch = (unsigned)atoi(getenv("BC_PREFETCH"));
++    if (getenv("BC_CD_DELAY")) b_cd_delay = (unsigned)atoi(getenv("BC_CD_DELAY"));
++    if (!f) return -1;
++    b_sprites = malloc(size);
++    if (!b_sprites || fread(b_sprites, 1, size, f) != size) { fclose(f); b_sprites = 0; return -1; }
++    fclose(f);
++    return 0;
++}
+ 
+ void vcheck_palette(const u8 *gfxram, const u8 *io)
+ {
+@@ -466,6 +485,7 @@
+     bcs_store(vram1 + (BCS_TEXTURES >> 1), data, h.nd * 128u); data += (size_t)h.sectors[4] * 2048u;
+     memcpy(b_store, data, (size_t)(h.ne < BCS_STORE ? h.ne : BCS_STORE) * 128u);
+     bcs_lists(&scr);                                /* las órdenes que hubiera apuntan a las casillas de antes */
++    bcs_demand_pack(&b_demand, &sprites);           /* lo pedido al disco para el paquete de antes ya no vale */
+     {   /* la lista que toca ver ahora (la copiada en el borrado anterior), otra vez, con las casillas de este paquete */
+         unsigned before = sprites.miss_spr + sprites.cache_full;
+         bcs_objects_put(&sprites, &b_objects, vram1);
+@@ -485,6 +505,13 @@
+     BcvFrame f;
+     unsigned k, i, before;
+     if (b_pending) finish_b();
++    /* Lo que faltó en la lista anterior se pide al disco, y entra lo que se pidió hace BCS_CD_DELAY interrupciones. */
++    if (b_sprites && scr.loaded) {
++        bcs_demand_collect(&b_demand, &sprites);
++        if (bcs_demand_due(&b_demand))
++            bcs_demand_insert(&b_demand, &sprites, &sprites, b_store, b_sprites + (size_t)b_demand.queue[0].group * BCS_GROUP * 128u);
++        (void)bcs_demand_next(&b_demand);
++    }
+     /* Cambio de escena: su paquete, si lo hay. */
+     if (scene != b_scene) { b_scene = scene; if (!scr.loaded || scr.key != scene) pack_install(scene); }
+     bcs_frame(&scr, io, ref.pri_ctrl, gfxram, &f, &b_regs);
+@@ -560,13 +587,19 @@
+                 "\"distintas_sin_faltar_nada_con_prioridades_que_vdp2_no_da_igual\":%u,"
+                 "\"casillas_subidas_del_almacen\":%u,\"subidas_en_la_peor_imagen\":%u,\"imagenes_con_mas_de_32_subidas\":%u,"
+                 "\"casillas_sin_sitio_de_cache\":%u,\"imagenes_con_subidas\":%u,"
+-                "\"sitios_de_cache_ocupados_como_mucho\":%u}\n",
++                "\"sitios_de_cache_ocupados_como_mucho\":%u,"
++                "\"grupos_pedidos_al_disco\":%u,\"grupos_leidos_del_disco\":%u,\"casillas_pedidas_que_han_entrado\":%u,"
++                "\"casillas_que_han_entrado_de_paso\":%u,\"casillas_pedidas_que_no_pintan_nada\":%u,"
++                "\"casillas_que_han_salido_del_almacen\":%u,\"peticiones_que_no_han_cabido_en_la_cola\":%u,"
++                "\"casillas_leidas_sin_sitio\":%u}\n",
+                 frames, compared, different, b_different_clean, b_first_clean == ~0u ? -1 : (int)b_first_clean, b_different_missing,
+                 b_different_fresh, b_frames_missing, different_pixels, lit_pixels, scr.miss_bg, sprites.miss_spr, sprites.cut_tiles,
+                 scr.names_written, sprites.sprites_listed, scr.palette_copies, scr.colours_changed, b_loads, b_no_pack, v1_odd,
+                 scr.queue_full, base_lo[0], base_hi[0], base_lo[1], base_hi[1], base_lo[2], base_hi[2], base_lo[3], base_hi[3],
+                 base_lo[4], base_hi[4], sprites.longs, b_longs_max, sprites.direct, b_different_inexact,
+-                sprites.uploaded, b_uploads_max, b_uploads_over32, sprites.cache_full, b_upload_frames, b_cache_busy_max);
++                sprites.uploaded, b_uploads_max, b_uploads_over32, sprites.cache_full, b_upload_frames, b_cache_busy_max,
++                b_demand.requests, b_demand.loads, b_demand.brought, b_demand.brought_too, b_demand.blank,
++                b_demand.evicted, b_demand.dropped, b_demand.no_room);
+         return;
+     }
+     if (tiles_path) {
+--- antes-de-comprimir/gfx_packs.py	2026-12-22 22:20:03.896375400 +0100
++++ con-demanda/gfx_packs.py	2026-12-22 22:13:32.516820900 +0100
+@@ -117,6 +117,15 @@
+     return nibbles(texels(gfx[at:at + 128].reshape(16, 2, 4)).reshape(16, 16)).tobytes()
+ 
+ 
++def all_sprites(gfx: np.ndarray) -> bytes:
++    """Todas las casillas de objeto del juego en el formato de Saturn, en orden de código (128 bytes cada una)."""
++    out = []
++    for at in range(0, len(gfx), 1 << 20):          # por megas, para no llenar la memoria
++        part = gfx[at:at + (1 << 20)].reshape(-1, 16, 2, 4)
++        out.append(nibbles(texels(part).reshape(-1, 16, 16)).tobytes())
++    return b"".join(out)
++
++
+ def pad(data: bytes) -> bytes:
+     return data + b"\0" * (-len(data) % SECTOR)
+ 
+@@ -217,6 +226,9 @@
+     ap.add_argument("--captures")
+     ap.add_argument("--out", type=pathlib.Path, default=ROOT / "work" / "saturn" / "gfx")
+     ap.add_argument("--name", default="PACKS.BIN")
++    ap.add_argument("--sprites", default="SPRITES.BIN",
++                    help="archivo con todas las casillas de objeto del juego, para pedirlas al disco mientras se juega "
++                         "('' para no hacerlo)")
+     a = ap.parse_args(argv)
+     lim = limits()
+     if a.captures:
+@@ -241,7 +253,14 @@
+     head = b"BCGP0003" + struct.pack(">2I", len(packs), at) + directory
+     a.out.mkdir(parents=True, exist_ok=True)
+     (a.out / a.name).write_bytes(pad(head) + b"".join(packs))
++    everything = None
++    if a.sprites:
++        data = all_sprites(gfx)
++        assert data[5 * 128:6 * 128] == sprite(gfx, 5) and data[70001 * 128:70002 * 128] == sprite(gfx, 70001)
++        (a.out / a.sprites).write_bytes(data)
++        everything = dict(archivo=a.sprites, bytes=len(data), casillas=len(data) // 128)
+     total = dict(archivo=a.name, bytes=at * SECTOR, escenas=len(packs), censos=[p.parent.name for p in paths], limites=lim,
++                 todas_las_casillas_de_objeto=everything,
+                  escenas_con_algo_fuera=sum(1 for i in infos if any(i[k]["fuera"] for k in ("fondo_1", "fondo_2", "fondo_3", "objetos"))),
+                  paquetes=infos)
+     (a.out / (pathlib.Path(a.name).stem.lower() + ".json")).write_text(json.dumps(total, indent=1, ensure_ascii=False), encoding="utf-8")

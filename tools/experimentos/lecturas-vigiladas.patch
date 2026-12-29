@@ -1,0 +1,108 @@
+Lecturas vigiladas (probado y retirado, diciembre de 2026).
+Las lecturas de 8 y 16 bits del código traducido miran si el dato está en memoria, para poder dejar en el disco
+los sectores de la imagen del programa que ninguna partida grabada lee. Dos formas: --checked-reads inline (la RAM
+del juego se lee derecha y lo demás por una rutina) y --checked-reads call (todo por una rutina). Medido en Ymir
+con el disco de entradas grabadas (8.000 interrupciones): de 970 retrasos a 1.509 (call) y 1.687 (inline).
+Se aplica sobre las fuentes de antes del reparto del cartucho.
+
+--- a/tools/build_saturn.py
++++ b/tools/build_saturn.py
+@@ -84,6 +84,21 @@
+     "#define RAMW32(o,v) do{u32 v_=(v);RAM16(o)=(u16)(v_>>16);RAM16((o)+2)=(u16)v_;}while(0)\n"
+     "#define OP16(a) (*(const volatile u16*)(OPB+((u32)(a)&0x3fffffu)))\n"
+     "#define OP32(a) ({u32 a_=(u32)(a);((u32)OP16(a_)<<16)|OP16(a_+2u);})\n")
++# Con --checked-reads: las lecturas de 8 y 16 bits miran si la página está entera en memoria (PAGE[] distinto de 0).
++# Si no, la dirección pasa por bc_rom_page (saturn/bc_mem.c), que da dónde está ese trozo o lo trae del disco.
++SATURN_CHECKED = (
++    "/* Saturn: lecturas vigiladas. La RAM del juego (página FF) se lee derecha; lo demás, por saturn/bc_mem.c. */\n"
++    "#undef RD8\n#undef RD16\n"
++    "extern u32 bc_rd8_far(u32);extern u32 bc_rd16_far(u32);\n"
++    "#define NEAR_(a) __builtin_expect(!((((a)>>16)+1u)&0xffu),1)\n"
++    "#define RD8(a) ({u32 a_=(u32)(a);(u8)(NEAR_(a_)?*(volatile u8*)(RAMB+(a_&0xffffu)):bc_rd8_far(a_));})\n"
++    "#define RD16(a) ({u32 a_=(u32)(a);(u16)(NEAR_(a_)?*(volatile u16*)(RAMB+(a_&0xffffu)):bc_rd16_far(a_));})\n")
++SATURN_CHECKED_CALL = (
++    "/* Saturn: lecturas vigiladas, todas por saturn/bc_mem.c (el código queda más corto). */\n"
++    "#undef RD8\n#undef RD16\n"
++    "extern u32 bc_rd8(u32);extern u32 bc_rd16(u32);\n"
++    "#define RD8(a) ((u8)bc_rd8((u32)(a)))\n"
++    "#define RD16(a) ((u16)bc_rd16((u32)(a)))\n")
+ RUNTIME_HEADERS = ("runtime/bc_machine.h", "runtime/bc_board.h", "runtime/bc_fix.h", "runtime/bc_arith.h",
+                    "runtime/bc_sound.h",
+                    "runtime/bc_kernel_body.h", "runtime/bc_kernel_mem.h", "runtime/bc_video.h", "runtime/bc_screen.h")
+@@ -157,6 +172,7 @@
+     ap.add_argument("--ram-budget", type=int, default=0)
+     ap.add_argument("--task-stack", type=int)
+     ap.add_argument("--mem32", choices=("words", "bytes"), default="words")
++    ap.add_argument("--checked-reads", choices=("inline", "call"), help="PRUEBA: lecturas de 8 y 16 bits vigiladas")
+     ap.add_argument("--dispatch-cache", type=int, default=512)
+     ap.add_argument("--toolchain", type=pathlib.Path)
+     ap.add_argument("--image", type=pathlib.Path, default=ROOT / "work" / "saturn" / "image")
+@@ -200,6 +216,9 @@
+             if not re.search(r"^#define %s\(" % macro, header, re.M):
+                 sys.exit(f"la cabecera del C traducido no define {macro}: SATURN_MEM no vale")
+         header += SATURN_MEM
++        if a.checked_reads:
++            header += SATURN_CHECKED if a.checked_reads == "inline" else SATURN_CHECKED_CALL
++            a.define.append("BC_CHECKED")
+     defined = {int(x, 16) for x in re.findall(r"^void f_([0-9a-f]+)\(void\)\{", text, re.M)}
+     declared = {int(x, 16) for x in re.findall(r"^extern void f_([0-9a-f]+)\(void\);", header, re.M)}
+     missing = sorted(declared - defined)
+--- a/saturn/bc_mem.c
++++ b/saturn/bc_mem.c
+@@ -16,12 +16,26 @@
+ typedef unsigned short u16;
+ typedef unsigned int u32;
+ extern u8 *PAGE[256];
++#ifdef BC_CHECKED
++/* PRUEBA de coste: lecturas vigiladas. Una página con 0 en PAGE[] no está entera: cada sector, por su tabla. */
++extern u8 *bc_sector[2048];
++extern u8 RAMB[];
++static inline u8 *bc_page(u32 a){u8 *p=PAGE[(a>>16)&0xffu];if(__builtin_expect(!p,0))p=bc_sector[(a>>11)&0x7ffu]-(a&0xf800u);return p;}
++#define PR(a) ((volatile u16 *)(void *)(bc_page(a)+((a)&0xffffu)))
++u32 bc_rd8_far(u32 a){return *(volatile u8 *)(bc_page(a)+(a&0xffffu));}
++u32 bc_rd16_far(u32 a){return *PR(a);}
++#define NEAR(a) __builtin_expect(!((((a)>>16)+1u)&0xffu),1)
++u32 bc_rd8(u32 a){if(NEAR(a))return *(volatile u8 *)(RAMB+(a&0xffffu));return bc_rd8_far(a);}
++u32 bc_rd16(u32 a){if(NEAR(a))return *(volatile u16 *)(void *)(RAMB+(a&0xffffu));return bc_rd16_far(a);}
++#else
++#define PR(a) PW(a)
++#endif
+ #define PW(a) ((volatile u16 *)(void *)(PAGE[((a)>>16)&0xffu]+((a)&0xffffu)))
+ 
+ u32 bc_rd32(u32 a)
+ {
+-    if(!(a&2u))return *(volatile u32 *)(void *)PW(a);
+-    return ((u32)*PW(a)<<16)|*PW(a+2u);
++    if(!(a&2u))return *(volatile u32 *)(void *)PR(a);
++    return ((u32)*PR(a)<<16)|*PR(a+2u);
+ }
+ 
+ void bc_wr32(u32 a,u32 v)
+--- a/runtime/bc_machine.h
++++ b/runtime/bc_machine.h
+@@ -67,6 +67,12 @@
+ #define M_BUSY_PASSES 64u
+ #endif
+ u8 *PAGE[256];u8 *OPB;u32 lift_return_pc;
++#ifdef BC_CHECKED
++/* PRUEBA de coste: las páginas solo de datos (de M_DATA_PAGE en adelante) llevan 0 en PAGE[] y sus lecturas
++ * pasan por bc_rom_page, que mira dónde está cada sector de 2 KiB. */
++#define M_DATA_PAGE 0x0eu
++u8 *bc_sector[2048];
++#endif
+ static u32 SR=0x2700,usp,ssp;static int cur_slot=-1;
+ extern void f_dispatch(u32);extern void f_dispatch_ret(u32);extern void f_be8(void);
+ 
+@@ -131,6 +137,12 @@
+     for(i=0;i<256;i++)PAGE[i]=M_JUNK;
+     for(i=0;i<(rom_bytes+0xffffu)>>16;i++)PAGE[i]=rom+(i<<16);
+     for(i=0;i<twos;i++)PAGE[two[i]]=two_data[i];
++#ifdef BC_CHECKED
++    for(i=0;i<2048u;i++)bc_sector[i]=rom+(i<<11);
++#ifndef BC_CHECKED_DIRECT
++    for(i=M_DATA_PAGE;i<(rom_bytes+0xffffu)>>16;i++)PAGE[i]=0;
++#endif
++#endif
+     PAGE[0xff]=RAMB;
+     for(i=0;i<3;i++)PAGE[0x90+i]=M_GFX+(i<<16);
+     PAGE[0x40]=M_OBJOUT;PAGE[0x61]=M_QRAM-0x8000;PAGE[0x66]=M_XRAM;PAGE[0x80]=M_IO-0x4000;

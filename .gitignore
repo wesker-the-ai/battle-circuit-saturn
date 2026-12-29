@@ -1,0 +1,18 @@
+# Nothing of the game goes into this repository: no ROMs, no disc images, no captures, no generated data.
+*.zip
+*.iso
+*.bin
+*.BIN
+*.cue
+*.chd
+*.raw
+*.wav
+*.png
+*.ppm
+*.exe
+*.o
+*.elf
+*.pyc
+__pycache__/
+work/
+roms/

@@ -1,0 +1,9 @@
+# Solapes verdaderos: instrucciones que empiezan dentro de otra instruccion del mapa y aun asi el 68000 las ejecuta.
+# Solo entran aqui direcciones vistas ejecutandose en MAME (tools/map_check.py las senala como "ejecutado fuera del mapa").
+#
+# 1768e y 17692: la llamada calculada de 17662 (jsr $1766e(pc,d0.w), con d0 = campo $70 del objeto) recibe a veces
+# 0x20 o 0x24 en vez de 0 y entra a mitad de tst.b $7(a4) / beq.w. Lo que ejecuta ahi (ori.b #$0,d7; ori.b #$46,d6)
+# es un fallo del juego original que no rompe nada; el port lo reproduce tal cual.
+# Visto en 12 de las 16 grabaciones de la fase 1 (entre 376 y 6.689 veces cada una).
+1768e
+17692
