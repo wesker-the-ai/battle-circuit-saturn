@@ -63,6 +63,7 @@ web server and open `index.html`.
 - **Four players (PLAYERS: 4, with a multitap) is experimental.** It has only been run on emulators, never on a
   real console or with a real multitap. The busiest scenes slow down with four players, and there may be other
   problems we have not seen. If you try it, reports are welcome, good or bad.
+- Only checked with Sega's 4 MB cartridge and on emulators (Ymir, Mednafen/Beetle Saturn).
 
 Please report problems in [Issues](../../issues).
 
